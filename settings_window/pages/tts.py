@@ -284,9 +284,11 @@ class TTSPageMixin:
         self._tts_test_failed = False
         self._tts_test_received_audio = False
         if getattr(self, "_tts_test_player", None) is None:
+            from settings_window.constants import TTSPlayer
             self._tts_test_player = TTSPlayer(self)
             self._tts_test_player.error.connect(self._on_tts_test_error)
             self._tts_test_player.playback_finished.connect(self._on_tts_test_playback_finished)
+        from settings_window.constants import TTSRequestWorker
         self._tts_test_worker = TTSRequestWorker(0, 0, test_text, test_character, config, self)
         self._tts_test_worker.audio_ready.connect(self._on_tts_test_audio_ready)
         self._tts_test_worker.error.connect(self._on_tts_test_error)

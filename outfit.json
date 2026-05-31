@@ -377,6 +377,24 @@
         "event_297_story_01": "event_297_story_01"
       }
     },
+    "paimon": {
+      "display": "派蒙",
+      "costumes": {
+        "default": "默认"
+      }
+    },
+    "furina": {
+      "display": "芙宁娜",
+      "costumes": {
+        "default": "默认"
+      }
+    },
+    "klee": {
+      "display": "可莉",
+      "costumes": {
+        "default": "默认"
+      }
+    },
     "mana": {
       "display": "纯田真奈",
       "costumes": {

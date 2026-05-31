@@ -2020,6 +2020,9 @@ class ChatWindow(QWidget):
         self._group_queue: list[str] = []
         self._group_spoken: list[str] = []
         self._group_plan_worker = None
+        self._group_auto_rounds = 0
+        self._group_auto_max_rounds = 3
+        self._group_last_response_text = ""
         self._vision_fallback_worker = None
         self._memory_workers: list[NonStreamWorker] = []
         self._pending_vision_send: tuple[str, list[dict]] | None = None
@@ -2057,6 +2060,11 @@ class ChatWindow(QWidget):
         self._group_relayout_timer.setSingleShot(True)
         self._group_relayout_timer.setInterval(45)
         self._group_relayout_timer.timeout.connect(self._relayout_message_bubbles)
+
+        self._group_idle_timer = QTimer(self)
+        self._group_idle_timer.setSingleShot(True)
+        self._group_idle_timer.timeout.connect(self._on_group_idle_timeout)
+        self._group_idle_interval = 30000
 
         self._user_name = self._cfg.get("user_name", "").strip() if self._cfg else ""
         self._user_avatar_color = self._cfg.get("user_avatar_color", _TELEGRAM_ACCENT) if self._cfg else _TELEGRAM_ACCENT
@@ -5391,6 +5399,8 @@ class ChatWindow(QWidget):
         self._input.setFocus()
 
     def _commit_user_message(self, text: str, attachments: list[dict], start_response: bool = True):
+        self._group_auto_rounds = 0
+        self._group_idle_timer.stop()
         if self._is_group_chat:
             self._last_group_user_message_id = self._db.add_group_message(self._conversation_key, self._ensure_group_conversation_id(), "user", text, attachments=attachments, user_key=self._chat_user_key)
             self._last_user_message_id = None
@@ -5409,7 +5419,7 @@ class ChatWindow(QWidget):
         else:
             self._start_response_for_character(self._character, [])
 
-    def _start_group_plan(self, user_text: str):
+    def _start_group_plan(self, user_text: str = "", auto_continue: bool = False):
         self._show_plan_divider()
         api_url = str(self._cfg.get("llm_aux_api_url", "") or "").strip() or self._cfg.get("llm_api_url", "")
         api_key = str(self._cfg.get("llm_aux_api_key", "") or "").strip() or self._cfg.get("llm_api_key", "")
@@ -5433,17 +5443,45 @@ class ChatWindow(QWidget):
         ) if self._group_conv_id else []
         for m in history:
             recent.append({"role": m["role"], "content": m["content"]})
-        planner_prompt = (
-            "你是群聊发言调度器。根据用户最新发言、成员关系和最近上下文，决定接下来哪些角色发言以及发言条数。"
-            "输出必须是严格 JSON，格式：{\"speakers\":[\"角色key\",...]}。"
-            "speakers 长度 1 到 6。可以让同一角色连续或多次出现。"
-            "只允许使用给定成员 key，不要输出解释、Markdown 或多余文字。"
-        )
-        content = json.dumps({
-            "members": members,
-            "latest_user_message": user_text,
-            "recent_history": recent,
-        }, ensure_ascii=False)
+        if auto_continue:
+            planner_prompt = (
+                "你是群聊发言调度器。角色们正在进行自然的群聊互动，现在需要你决定下一轮谁继续发言。"
+                "根据最近对话上下文、角色关系、发言内容和角色性格，选择接下来发言的角色。"
+                "考虑以下因素：\n"
+                "1. 谁刚刚被提到或@了？被提到的角色应该有机会回应。\n"
+                "2. 谁的性格最适合接当前话题？（比如爱吐槽的角色接吐槽，温柔的角色接安慰）\n"
+                "3. 是否有角色提出了问题等待其他人回答？\n"
+                "4. 避免所有角色同时发言，让对话有节奏感，每次选1-3个角色即可。\n"
+                "5. 同一角色可以连续发言，如果ta正在讲一个重要话题。\n"
+                "输出必须是严格 JSON，格式：{\"speakers\":[\"角色key\",...]}。\n"
+                "speakers 长度 1 到 4。\n"
+                "只允许使用给定成员 key，不要输出解释、Markdown 或多余文字。"
+            )
+            content_data = {
+                "members": members,
+                "mode": "auto_continue",
+                "recent_history": recent,
+            }
+        else:
+            planner_prompt = (
+                "你是群聊发言调度器。用户发了一条消息，需要你决定哪些角色来回应和互动。"
+                "根据用户最新发言、成员角色设定和最近对话历史，决定接下来哪些角色发言。"
+                "考虑以下因素：\n"
+                "1. 用户对谁说话或提到了谁？\n"
+                "2. 谁的性格最适合回应这个话题？（活泼角色接轻松话题，严肃角色接正经话题）\n"
+                "3. 角色之间可以自然互动——赞同、反驳、补充、调侃等\n"
+                "4. 让对话有主次，先回应用户，再让角色之间互动\n"
+                "5. 同一角色可以连续或多次出现\n"
+                "输出必须是严格 JSON，格式：{\"speakers\":[\"角色key\",...]}。\n"
+                "speakers 长度 1 到 6。\n"
+                "只允许使用给定成员 key，不要输出解释、Markdown 或多余文字。"
+            )
+            content_data = {
+                "members": members,
+                "latest_user_message": user_text,
+                "recent_history": recent,
+            }
+        content = json.dumps(content_data, ensure_ascii=False)
         messages = [
             {"role": "system", "content": planner_prompt},
             {"role": "user", "content": content},
@@ -5572,8 +5610,57 @@ class ChatWindow(QWidget):
         self._worker.error.connect(self._on_response_error)
         self._worker.start()
 
+    def _should_auto_continue(self) -> bool:
+        """方案D: 根据上一条回复内容判断是否应该自动续一轮对话。"""
+        if not self._is_group_chat:
+            return False
+        if self._group_auto_rounds >= self._group_auto_max_rounds:
+            return False
+        text = self._group_last_response_text
+        if not text:
+            return True
+        # 包含问句 → 需要回答
+        if "?" in text or "？" in text:
+            return True
+        # 包含 @其他角色 → 需要回应
+        for character in self._group_characters:
+            name = self._model_manager.get_display_name(character)
+            if f"@{name}" in text or f"@{character}" in text:
+                return True
+        # 包含疑问/邀请类关键词
+        question_words = ["怎么样", "如何", "什么", "谁", "哪", "吗", "呢", "吧", "为什么", "怎么", "要不", "要不要", "对吧", "是不是"]
+        if any(qw in text for qw in question_words):
+            return True
+        # 短回复（<10字）说明意犹未尽
+        if len(text) < 10:
+            return True
+        return False
+
+    def _on_group_idle_timeout(self):
+        """方案B: 群聊空闲一段时间后自动触发一轮对话。"""
+        if not self._is_group_chat or not self._group_characters:
+            return
+        if self._worker and self._worker.isRunning():
+            return
+        if self._group_plan_worker and self._group_plan_worker.isRunning():
+            return
+        self._group_auto_rounds = 0
+        self._last_user_text = ""
+        self._group_spoken = []
+        self._group_last_response_text = ""
+        self._start_group_plan("", auto_continue=True)
+
     def _start_next_group_response(self):
         if not self._group_queue:
+            # 方案A+ D: 自动续轮 + 响应驱动续聊
+            if self._is_group_chat and self._group_auto_rounds < self._group_auto_max_rounds:
+                if self._should_auto_continue():
+                    self._group_auto_rounds += 1
+                    self._start_group_plan("", auto_continue=True)
+                    return
+            # 方案B: 空闲定时器
+            if self._is_group_chat:
+                self._group_idle_timer.start(self._group_idle_interval)
             self._set_busy(False)
             self._input.setFocus()
             self._sync_input_height()
@@ -5661,6 +5748,7 @@ class ChatWindow(QWidget):
         self._apply_relationship_update(self._active_response_character, self._last_user_text, clean, acts)
 
         if self._is_group_chat:
+            self._group_last_response_text = clean
             self._group_spoken.append(self._model_manager.get_display_name(self._active_response_character))
             self._worker = None
             self._current_bubble = None
@@ -5774,6 +5862,7 @@ class ChatWindow(QWidget):
     def _clean_tts_payload(self, text: str) -> str:
         text, _ = extract_inline_search_sources(text)
         text = re.sub(r"\{\s*\"(?:web_search_sources|search_sources|sources)\"\s*:\s*\[.*", "", text, flags=re.S)
+        text = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", text, flags=re.S | re.I)
         return strip_tts_action_tags(text).strip()
 
     def _tts_should_translate(self) -> bool:
@@ -5971,6 +6060,7 @@ class ChatWindow(QWidget):
                 worker.requestInterruption()
                 worker.wait(1000)
         self._stream_flush_timer.stop()
+        self._group_idle_timer.stop()
         self._tts_player.stop()
         self._db.close()
         self.closed.emit()

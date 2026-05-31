@@ -4,6 +4,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from douyin_message import normalize_douyin_event
 from onebot_message import normalize_onebot_event
 
 
@@ -13,11 +14,12 @@ def _token_matches(expected: str, candidate: str) -> bool:
 
 
 class ChatIntegrationHttpServer:
-    def __init__(self, port: int, token: str, on_message, on_read=None):
+    def __init__(self, port: int, token: str, on_message, on_read=None, on_douyin_event=None):
         self._port = int(port)
         self._token = str(token or "")
         self._on_message = on_message
         self._on_read = on_read
+        self._on_douyin_event = on_douyin_event
         self._server = None
         self._thread = None
 
@@ -49,6 +51,7 @@ class ChatIntegrationHttpServer:
         token = self._token
         on_message = self._on_message
         on_read = self._on_read
+        on_douyin_event = self._on_douyin_event
 
         class Handler(BaseHTTPRequestHandler):
             server_version = "BandoriChatIntegration/1.0"
@@ -91,6 +94,9 @@ class ChatIntegrationHttpServer:
                     return
                 if parsed.path == "/chat-read":
                     self._handle_chat_read(parsed)
+                    return
+                if parsed.path == "/douyin":
+                    self._handle_douyin_webhook(parsed)
                     return
                 self._send_json({"ok": False, "error": "not found"}, status=404)
 
@@ -153,6 +159,27 @@ class ChatIntegrationHttpServer:
                     self._send_json({"ok": False, "error": str(exc)}, status=500)
                     return
                 self._send_json({"ok": True, "result": result})
+
+            def _handle_douyin_webhook(self, parsed):
+                if not self._authorized(parsed):
+                    self._send_json({"ok": False, "error": "unauthorized"}, status=401)
+                    return
+                if on_douyin_event is None:
+                    self._send_json({"ok": False, "error": "douyin endpoint is not available"}, status=404)
+                    return
+                data = self._read_request_body()
+                if data is None:
+                    return
+                event = normalize_douyin_event(data)
+                if event is None:
+                    self._send_json({"ok": False, "error": "not a douyin message event"})
+                    return
+                try:
+                    on_douyin_event(event)
+                except Exception as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=500)
+                    return
+                self._send_json({"ok": True, "buffered": True})
 
             def _read_request_body(self):
                 try:

@@ -15,6 +15,7 @@ from pathlib import Path
 import glfw
 import OpenGL.GL as gl
 
+from click_sound import play_click_sound
 from process_utils import app_base_dir, configure_debug_logging, process_program_and_args, set_windows_app_user_model_id
 from shared_event_ipc import SharedEventReader
 
@@ -151,12 +152,17 @@ def _pixel_path_for_character(character: str) -> str:
 
 
 class Live2DGlRenderer:
-    def __init__(self, width: int, height: int, fps: int, quality: str, hit_threshold: int, lip_max_open: float):
-        from live2d_lua_adapter import live2d
+    def __init__(self, width: int, height: int, fps: int, quality: str, hit_threshold: int, lip_max_open: float, model_json_path: str = ""):
+        from live2d_cubism3_adapter import live2d as c3_live2d
+        from live2d_lua_adapter import live2d as lua_live2d
         from live2d_quality import LIVE2D_QUALITY_PROFILES, normalize_live2d_quality
         from platform_patch import set_live2d_texture_quality
 
-        self.live2d = live2d
+        # Auto-select adapter based on model file extension
+        if model_json_path and str(model_json_path).endswith(".model3.json"):
+            self.live2d = c3_live2d
+        else:
+            self.live2d = lua_live2d
         self.quality = normalize_live2d_quality(quality)
         self.disable_precision = LIVE2D_QUALITY_PROFILES[self.quality]["disable_precision"]
         set_live2d_texture_quality(self.quality)
@@ -483,6 +489,7 @@ class LightweightPet:
             self.quality,
             _clamp_int(_cfg_get(self.config, "live2d_hit_alpha_threshold", DEFAULT_HIT_ALPHA_THRESHOLD), 0, 255, DEFAULT_HIT_ALPHA_THRESHOLD),
             _clamp_float(_cfg_get(self.config, "live2d_lip_sync_max_open", DEFAULT_LIP_SYNC_MAX_OPEN), 0.0, 1.0, DEFAULT_LIP_SYNC_MAX_OPEN),
+            model_json_path=self.model_path,
         )
         self.radial = RadialMenuClient(self._on_radial_action, self._on_lock_toggled)
         self.shared_events = SharedEventReader()
@@ -740,6 +747,7 @@ class LightweightPet:
         if self.radial.visible:
             self.radial.send("CLOSE")
             return
+        play_click_sound(self.character)
         self.renderer.start_random_motion()
 
     def _show_radial_menu(self, gx: int, gy: int):

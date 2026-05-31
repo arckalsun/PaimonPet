@@ -30,6 +30,7 @@ from i18n_manager import set_language, detect_system_language, tr as _tr
 from app_theme import apply_app_theme
 from ai_status_server import AiStatusHttpServer
 from chat_integration_server import ChatIntegrationHttpServer
+from douyin_adapter import DouyinAdapter
 from napcat_adapter import NapcatClient
 from onebot_message import onebot_event_mentions_self
 from database_manager import DatabaseManager
@@ -91,6 +92,7 @@ def main():
     ai_status_ref = {"server": None}
     chat_integration_ref = {"server": None, "db": None, "lock": threading.RLock()}
     napcat_ref = {"client": None, "workers": [], "lock": threading.RLock()}
+    douyin_ref = {"adapter": None}
     reminder_ref = {"scheduler": None}
     ai_event_bridge = AiEventBridge()
 
@@ -140,6 +142,7 @@ def main():
         notify_chat_processes_shutdown()
         stop_ai_status_server()
         stop_chat_integration_server()
+        stop_douyin_adapter()
         stop_napcat_adapter()
         writer = shared_event_ref.get("writer")
         if writer is not None:
@@ -256,6 +259,13 @@ def main():
             server.stop()
         chat_integration_ref["server"] = None
 
+    def stop_douyin_adapter():
+        adapter = douyin_ref.get("adapter")
+        if adapter is not None:
+            adapter.stop()
+            adapter.deleteLater()
+        douyin_ref["adapter"] = None
+
     def close_chat_integration_db():
         db = chat_integration_ref.get("db")
         if db is not None:
@@ -360,18 +370,34 @@ def main():
             return
         port = _clamp_ai_status_port(cfg.get("chat_integration_port", 38473))
         token = cfg.get("chat_integration_token") or ""
+        douyin_adapter = douyin_ref.get("adapter")
+        on_douyin = douyin_adapter.on_event if douyin_adapter is not None else None
         try:
             server = ChatIntegrationHttpServer(
                 port,
                 token,
                 handle_chat_integration_message,
                 handle_chat_integration_read,
+                on_douyin_event=on_douyin,
             )
             server.start()
         except OSError as exc:
             print(f"Chat integration port failed to start on 127.0.0.1:{port}: {exc}")
             return
         chat_integration_ref["server"] = server
+
+    def init_douyin_adapter():
+        stop_douyin_adapter()
+        if not cfg.get("douyin_enabled", False):
+            return
+        min_interval = float(cfg.get("douyin_min_interval", 3.0))
+        adapter = DouyinAdapter(
+            handle_chat_integration_message,
+            min_interval=min_interval,
+            parent=app,
+        )
+        adapter.start()
+        douyin_ref["adapter"] = adapter
 
     def stop_napcat_adapter():
         with napcat_ref["lock"]:
@@ -716,6 +742,8 @@ def main():
             ("chat_integration_include_context", "chat_integration_include_context", True),
             ("chat_integration_port", "chat_integration_port", 38473),
             ("chat_integration_token", "chat_integration_token", ""),
+            ("douyin_enabled", "douyin_enabled", False),
+            ("douyin_min_interval", "douyin_min_interval", 3.0),
             ("napcat_enabled", "napcat_enabled", False),
             ("napcat_ws_url", "napcat_ws_url", "ws://127.0.0.1:3001"),
             ("napcat_access_token", "napcat_access_token", ""),
@@ -766,6 +794,7 @@ def main():
         cfg.save()
         init_ai_status_server()
         init_chat_integration_server()
+        init_douyin_adapter()
         init_napcat_adapter()
         scheduler = reminder_ref.get("scheduler")
         if scheduler is not None:
@@ -1013,6 +1042,7 @@ def main():
     init_ipc_server()
     init_ai_status_server()
     init_chat_integration_server()
+    init_douyin_adapter()
     init_napcat_adapter()
     init_reminder_scheduler()
 
@@ -1039,6 +1069,7 @@ def main():
     app.aboutToQuit.connect(save_config)
     app.aboutToQuit.connect(stop_ai_status_server)
     app.aboutToQuit.connect(stop_chat_integration_server)
+    app.aboutToQuit.connect(stop_douyin_adapter)
     app.aboutToQuit.connect(stop_napcat_adapter)
     app.aboutToQuit.connect(stop_reminder_scheduler)
     app.aboutToQuit.connect(close_chat_integration_db)

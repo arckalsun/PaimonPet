@@ -1136,6 +1136,7 @@ class CompactAIWindow(QWidget):
 
     def _clean_tts_payload(self, text: str) -> str:
         text = re.sub(r"\{\s*\"(?:web_search_sources|search_sources|sources)\"\s*:\s*\[.*", "", text, flags=re.S)
+        text = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", text, flags=re.S | re.I)
         return strip_tts_action_tags(text).strip()
 
     def _reset_tts(self, stop_player: bool = True):

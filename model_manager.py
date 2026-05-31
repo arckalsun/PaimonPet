@@ -144,14 +144,28 @@ class ModelManager:
                 if result is not None:
                     self._apply_archive_scan_result(result)
 
+    @staticmethod
+    def _find_model_json(costume_dir: Path) -> Path | None:
+        """Find the model JSON file in a costume directory.
+
+        Returns the first .model3.json (Cubism 3/4) or model.json (Cubism 2).
+        """
+        # Cubism 3/4: FolderName.model3.json
+        for f in sorted(costume_dir.iterdir()):
+            if f.is_file() and f.name.endswith(".model3.json"):
+                return f
+        # Cubism 2 fallback
+        model_json = costume_dir / "model.json"
+        return model_json if model_json.exists() else None
+
     def _scan_model_dir(self, entry: Path):
         char_name = entry.name
         costumes = []
         for costume_dir in sorted(entry.iterdir()):
             if not costume_dir.is_dir():
                 continue
-            model_json = costume_dir / "model.json"
-            if model_json.exists():
+            model_json = self._find_model_json(costume_dir)
+            if model_json is not None:
                 model_path = str(model_json.resolve())
                 costumes.append({
                     "id": costume_dir.name,
@@ -378,6 +392,34 @@ class ModelManager:
             return load_virtual_json(path)
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
+    @staticmethod
+    def _read_motion_data(data: dict) -> dict:
+        """Extract motion group dict from model.json (v2) or .model3.json (v3)."""
+        motions = data.get("motions")
+        if isinstance(motions, dict):
+            return motions
+        # v3 format: FileReferences.Motions
+        file_refs = data.get("FileReferences", {})
+        if isinstance(file_refs, dict):
+            v3_motions = file_refs.get("Motions")
+            if isinstance(v3_motions, dict):
+                return v3_motions
+        return {}
+
+    @staticmethod
+    def _read_expression_data(data: dict) -> list | dict:
+        """Extract expression list from model.json (v2) or .model3.json (v3)."""
+        expressions = data.get("expressions")
+        if expressions is not None:
+            return expressions
+        # v3 format: FileReferences.Expressions
+        file_refs = data.get("FileReferences", {})
+        if isinstance(file_refs, dict):
+            v3_expr = file_refs.get("Expressions")
+            if v3_expr is not None:
+                return v3_expr
+        return []
+
     def get_motion_names(self, character: str, costume: str) -> list[str]:
         path = self.get_model_json_path(character, costume)
         if not path:
@@ -386,7 +428,7 @@ class ModelManager:
             data = self._read_model_json(path)
         except (json.JSONDecodeError, OSError):
             return []
-        motions = data.get("motions", {})
+        motions = self._read_motion_data(data)
         if not isinstance(motions, dict):
             return []
         return sorted(str(name) for name in motions if name)
@@ -399,11 +441,15 @@ class ModelManager:
             data = self._read_model_json(path)
         except (json.JSONDecodeError, OSError):
             return []
-        expressions = data.get("expressions", [])
-        if not isinstance(expressions, list):
-            return []
-        names = []
-        for item in expressions:
-            if isinstance(item, dict) and item.get("name"):
-                names.append(str(item["name"]))
-        return sorted(names)
+        expressions = self._read_expression_data(data)
+        if isinstance(expressions, list):
+            # v2 format: list of {name, file}
+            names = []
+            for item in expressions:
+                if isinstance(item, dict) and item.get("name"):
+                    names.append(str(item["name"]))
+            return sorted(names)
+        if isinstance(expressions, dict):
+            # v3 format: {name: {File, ...}}
+            return sorted(str(name) for name in expressions if name)
+        return []

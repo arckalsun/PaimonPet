@@ -400,7 +400,18 @@ class SettingsWindow(
             app.removeEventFilter(self)
         super().closeEvent(event)
 
-    def _ensure_live2d_preview_module(self):
+    def _ensure_live2d_preview_module(self, model_path: str = ""):
+        if self._live2d and not model_path:
+            return self._live2d
+        # If a specific model path is given, pick adapter based on format
+        if model_path and str(model_path).endswith(".model3.json"):
+            try:
+                from live2d_cubism3_adapter import live2d
+
+                return live2d
+            except Exception:
+                pass
+        # Fall back to cached module or create new Lua one
         if self._live2d:
             return self._live2d
         try:
@@ -2410,11 +2421,11 @@ class SettingsWindow(
         return self._costume_key(self._current_char, costume_id)
 
     def _show_costume_preview(self, anchor: QWidget, costume_id: str, pinned: bool = False):
-        live2d_module = self._ensure_live2d_preview_module()
-        if not live2d_module:
-            return
         model_path = self._model_manager.get_model_json_path(self._current_char, costume_id)
         if not model_path:
+            return
+        live2d_module = self._ensure_live2d_preview_module(model_path)
+        if not live2d_module:
             return
         key = self._costume_preview_key(costume_id)
         if pinned:
@@ -2553,7 +2564,7 @@ class SettingsWindow(
         settings = {
             "language": current_language(),
             "fps": self._current_fps_setting(),
-            "opacity": self._opacity_slider.value() / 100.0,
+            "opacity": self._opacity_slider.value() / 100.0 if hasattr(self, "_opacity_slider") else (self._cfg.get("opacity", 1.0) if self._cfg else 1.0),
             "dark_theme": self._theme_combo.currentData(),
             "vsync": self._current_vsync_setting(),
             "game_topmost": self._game_topmost_switch.isChecked(),

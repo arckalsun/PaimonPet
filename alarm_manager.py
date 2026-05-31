@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import timedelta
 
 from PySide6.QtCore import QObject, QTimer
@@ -440,6 +441,7 @@ class ReminderScheduler(QObject):
         return bool(_TTS_AVAILABLE and self._cfg and self._cfg.get("tts_enabled", False))
 
     def _clean_tts_payload(self, text: str, character: str) -> str:
+        text = re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", text, flags=re.S | re.I)
         payload = strip_tts_action_tags(text).strip()
         display_name = self._display_name(character)
         for prefix in (f"【{display_name}】", f"{display_name}：", f"{display_name}:"):
