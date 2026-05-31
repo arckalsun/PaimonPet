@@ -399,8 +399,6 @@ def main():
         adapter.start()
         douyin_ref["adapter"] = adapter
 
-        server = chat_integration_ref["server"]
-        server._on_douyin_event = adapter.on_event
 
     def stop_napcat_adapter():
         with napcat_ref["lock"]:
@@ -1043,9 +1041,9 @@ def main():
 
     init_tray()
     init_ipc_server()
+    init_douyin_adapter()
     init_ai_status_server()
     init_chat_integration_server()
-    init_douyin_adapter()
     init_napcat_adapter()
     init_reminder_scheduler()
 

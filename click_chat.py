@@ -6,7 +6,7 @@ When the user clicks the pet, this module:
 1. Retrieves recent chat conversation history for the same character
 2. Constructs a minimal LLM prompt with character context + history
 3. Calls the LLM API (non-streaming) to generate a short spoken line
-4. Calls the TTS API (non-streaming) to synthesize speech audio
+4. Calls the TTS API (streaming) to synthesize speech audio
 5. Plays the audio via sounddevice on a daemon background thread
 
 All I/O runs on daemon threads so it never blocks the render loop.
@@ -19,6 +19,7 @@ import contextlib
 import io
 import json
 import os
+import struct
 import threading
 import urllib.error
 import urllib.request
@@ -77,7 +78,8 @@ _CLICK_COMMON_RULES = (
     "1. 用一句话回应，不超过25字。\n"
     "2. 直接说出你说的话，不要动作标签，不要引号。\n"
     "3. 保持角色性格，口语化、自然。\n"
-    "4. 根据聊天记录来回应，仿佛你是被打断后自然地接话。"
+    "4. 根据聊天记录来回应，仿佛你是被打断后自然地接话。\n"
+    "5. 不要输出任何思考、分析或推理过程，直接说出你的台词。"
 )
 
 
@@ -158,6 +160,46 @@ def _get_recent_messages(character: str, max_count: int = 6) -> list[dict]:
 
 _ACTION_TAG_RE = re.compile(r"\[(?:DONE|[A-Za-z0-9_.\-]+)\]")
 
+# Lines/prefixes that indicate thinking/reasoning rather than spoken dialogue.
+_THINKING_PREFIXES = (
+    "思考", "分析", "推理", "内心", "想了想",
+    "thought", "reasoning", "分析过程",
+)
+
+
+def _strip_thinking(text: str) -> str:
+    """Remove thinking/reasoning parts from LLM output.
+
+    Handles common patterns:
+      - ``思考：...`` / ``分析：...`` prefixed lines
+      - ``【思考】...【/思考】`` blocks
+      - Lines before a colon-introduced spoken line (e.g. ``派蒙：...``)
+      - `` ```thinking ... ``` `` blocks
+    """
+    # Remove ```thinking ... ``` blocks
+    text = re.sub(r"```thinking\s*.*?```", "", text, flags=re.DOTALL | re.IGNORECASE)
+    # Remove 【思考】...【/思考】 or 【分析】...  blocks
+    text = re.sub(r"【(?:思考|分析|推理|内心).*?(?:】|$)", "", text)
+    # Remove lines that start with a thinking prefix
+    lines = text.split("\n")
+    filtered: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # Check if this line is a thinking/analysis line
+        if any(stripped.startswith(p) for p in _THINKING_PREFIXES):
+            continue
+        # If the line ends with colon and is short, it's likely a speaker label — skip
+        if stripped.rstrip("：:").endswith(("：", ":")) and len(stripped) < 10:
+            continue
+        filtered.append(stripped)
+    text = "\n".join(filtered).strip()
+    # If everything was stripped, return the original stripped of tags
+    if not text:
+        return _ACTION_TAG_RE.sub("", text).strip() if text else ""
+    return text
+
 
 def _call_llm(messages: list[dict], config: dict) -> str | None:
     """Call the LLM API (non-streaming) and return the response text.
@@ -193,6 +235,8 @@ def _call_llm(messages: list[dict], config: dict) -> str | None:
             return None
         # Strip action tags like [smile], [DONE], etc.
         content = _ACTION_TAG_RE.sub("", content).strip()
+        # Strip common thinking/reasoning prefixes and their content
+        content = _strip_thinking(content)
         return content or None
     except Exception:
         return None
@@ -217,9 +261,30 @@ def _reference_audio_path(character: str, config: dict) -> str:
     return str(ref_dir / f"{ref_char}.mp3")
 
 
-def _call_tts(text: str, character: str, config: dict) -> bytes | None:
-    """Call the TTS API (non-streaming) and return WAV audio bytes.
+def _deframe_ogg(data: bytes) -> bytes:
+    """Strip 4-byte big-endian frame size prefixes from a framed OGG stream.
 
+    Each frame in the stream is prefixed by its size as a 4-byte unsigned
+    big-endian integer.  This concatenates all frame payloads into a single
+    valid OGG byte stream that ``soundfile`` can decode.
+    """
+    chunks: list[bytes] = []
+    offset = 0
+    while offset + 4 <= len(data):
+        size = struct.unpack(">I", data[offset : offset + 4])[0]
+        offset += 4
+        if offset + size > len(data):
+            break
+        chunks.append(data[offset : offset + size])
+        offset += size
+    return b"".join(chunks)
+
+
+def _call_tts(text: str, character: str, config: dict) -> bytes | None:
+    """Call the TTS API (streaming) and return decoded OGG audio bytes.
+
+    The streaming response uses GPT-SoVITS framed OGG format.  All frames
+    are collected and deframed into a single valid OGG byte stream.
     Returns ``None`` on any error.
     """
     tts_url = (config.get("tts_api_url", "") or "").strip()
@@ -233,7 +298,10 @@ def _call_tts(text: str, character: str, config: dict) -> bytes | None:
         "text": text,
         "text_language": text_language,
         "cut_punc": "",
-        "stream_mode": "close",  # non-streaming → single WAV response
+        "stream_mode": "normal",
+        "media_type": "ogg",
+        "stream_format": "framed",
+        "chunk_size": 8,
     }
     try:
         temp = config.get("tts_temperature", 0.9)
@@ -247,7 +315,12 @@ def _call_tts(text: str, character: str, config: dict) -> bytes | None:
     try:
         req = urllib.request.Request(tts_url, data=data, headers=headers)
         with urllib.request.urlopen(req, timeout=120) as resp:
-            return resp.read()
+            raw = resp.read()
+        # Parse framed format if present; otherwise return raw bytes
+        content_type = resp.headers.get("Content-Type", "")
+        if "application/octet-stream" in content_type:
+            return _deframe_ogg(raw)
+        return raw
     except Exception:
         return None
 
