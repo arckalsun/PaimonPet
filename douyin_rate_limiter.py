@@ -63,7 +63,10 @@ class DouyinMessageBuffer:
         * Less than *min_interval* seconds have elapsed since the last send.
         """
         now = time.time()
+        elapsed = now - self._last_send_time
+        # print(f"[DouyinRateLimiter] flush called, elapsed since last={elapsed:.2f}s, min_interval={self._min_interval}")
         if now - self._last_send_time < self._min_interval:
+            # print(f"[DouyinRateLimiter] Rate limited (elapsed {elapsed:.2f}s < {self._min_interval}s), returning empty")
             return []
 
         with self._lock:
@@ -73,6 +76,7 @@ class DouyinMessageBuffer:
             return []
 
         selected = _select_best(batch, self._max_batch)
+        print(f"[DouyinRateLimiter] Selected {len(selected)} events from {len(batch)} buffered")
         if selected:
             self._last_send_time = now
         return selected

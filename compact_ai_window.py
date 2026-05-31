@@ -5,7 +5,7 @@ import re
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import QEvent, QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt, QTimer, Signal, QRect, QRectF
+from PySide6.QtCore import QDateTime, QEvent, QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt, QTimer, Signal, QRect, QRectF
 from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPainterPath, QPen, QBrush
 from PySide6.QtWidgets import (
     QApplication,
@@ -285,6 +285,12 @@ class CompactAIWindow(QWidget):
         row.addWidget(self._send_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self._sync_scaled_controls()
         self.installEventFilter(self)
+
+        # Auto-hide after TTS playback + no interaction
+        self._auto_hide_timer = QTimer(self)
+        self._auto_hide_timer.setSingleShot(True)
+        self._auto_hide_timer.timeout.connect(self._on_auto_hide_timeout)
+        self._last_interaction_time = 0
 
     def refresh_theme(self):
         background_color = ""
@@ -586,7 +592,20 @@ class CompactAIWindow(QWidget):
             if event.type() == QEvent.Type.MouseButtonRelease and self._dragging:
                 self._end_drag()
                 return True
+        # Track user interaction → cancel auto-hide
+        if obj in (self._input, self._input_shell, self._send_button):
+            self._on_user_interaction()
         return super().eventFilter(obj, event)
+
+    def _on_user_interaction(self):
+        if not hasattr(self, '_auto_hide_timer'):
+            return
+        self._auto_hide_timer.stop()
+        self._last_interaction_time = QDateTime.currentMSecsSinceEpoch()
+
+    def _on_auto_hide_timeout(self):
+        if self.isVisible():
+            self.hide()
 
     def paintEvent(self, event):
         del event
@@ -1195,6 +1214,9 @@ class CompactAIWindow(QWidget):
         if self._tts_playing_character:
             publish_lip_sync(self._tts_playing_character, 0.0)
         self._tts_playing_character = ""
+        # TTS done + no interaction in 3s → auto-hide
+        if self.isVisible() and hasattr(self, '_auto_hide_timer'):
+            self._auto_hide_timer.start(3000)
 
     def _on_response_error(self, error_msg: str):
         if self.sender() is not self._worker:

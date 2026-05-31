@@ -161,24 +161,34 @@ class ChatIntegrationHttpServer:
                 self._send_json({"ok": True, "result": result})
 
             def _handle_douyin_webhook(self, parsed):
+                print("[DouyinWebhook] Received /douyin request")
                 if not self._authorized(parsed):
+                    print("[DouyinWebhook] Unauthorized - token mismatch")
                     self._send_json({"ok": False, "error": "unauthorized"}, status=401)
                     return
                 if on_douyin_event is None:
+                    print("[DouyinWebhook] on_douyin_event is None - douyin adapter not available")
                     self._send_json({"ok": False, "error": "douyin endpoint is not available"}, status=404)
                     return
                 data = self._read_request_body()
+                print(f"[DouyinWebhook] Request body: {data}")
                 if data is None:
+                    print("[DouyinWebhook] Failed to read request body")
                     return
                 event = normalize_douyin_event(data)
+                print(f"[DouyinWebhook] Normalized event: {event}")
                 if event is None:
+                    print("[DouyinWebhook] normalize_douyin_event returned None - event ignored")
                     self._send_json({"ok": False, "error": "not a douyin message event"})
                     return
                 try:
+                    print(f"[DouyinWebhook] Calling on_douyin_event: {event}")
                     on_douyin_event(event)
                 except Exception as exc:
+                    print(f"[DouyinWebhook] Exception calling on_douyin_event: {exc}")
                     self._send_json({"ok": False, "error": str(exc)}, status=500)
                     return
+                print("[DouyinWebhook] Event buffered successfully, returning OK")
                 self._send_json({"ok": True, "buffered": True})
 
             def _read_request_body(self):

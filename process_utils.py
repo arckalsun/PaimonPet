@@ -19,6 +19,11 @@ def _close_debug_log():
     with _DEBUG_LOG_LOCK:
         if _DEBUG_LOG_FILE is not None:
             try:
+                if hasattr(sys.stdout, "buffer") and hasattr(sys.stdout.buffer, "_flush_buffer"):
+                    sys.stdout.buffer._flush_buffer()
+            except Exception:
+                pass
+            try:
                 _DEBUG_LOG_FILE.close()
             except Exception:
                 pass
@@ -29,6 +34,8 @@ class _BinaryTee:
     def __init__(self, original, log_file):
         self._original = original
         self._log_file = log_file
+        self._pid_prefix = ("[pid=%d] " % os.getpid()).encode("utf-8")
+        self._line_buffer = b""
 
     def write(self, data):
         if isinstance(data, str):
@@ -39,8 +46,18 @@ class _BinaryTee:
                     self._original.write(data)
                 except Exception:
                     pass
-            self._log_file.write(data)
+            # Line-buffered: prefix each complete line with PID in the log file
+            self._line_buffer += data
+            lines = self._line_buffer.split(b"\n")
+            for line in lines[:-1]:
+                self._log_file.write(self._pid_prefix + line + b"\n")
+            self._line_buffer = lines[-1]
         return len(data)
+
+    def _flush_buffer(self):
+        if self._line_buffer:
+            self._log_file.write(self._pid_prefix + self._line_buffer + b"\n")
+            self._line_buffer = b""
 
     def flush(self):
         with _DEBUG_LOG_LOCK:
@@ -81,7 +98,7 @@ class _TextTee:
                     self._original.write(text)
                 except Exception:
                     pass
-            self.buffer._log_file.write(data)
+            self.buffer.write(data)
         return len(text)
 
     def flush(self):
@@ -119,24 +136,31 @@ def _remove_debug_flag(argv: list[str]) -> bool:
 
 def _new_debug_log_path() -> Path:
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    path = Path.cwd() / f"{timestamp}.log"
+    log_dir = Path.cwd() / "logs"
+    path = log_dir / f"{timestamp}.log"
     if not path.exists():
         return path
-    return Path.cwd() / f"{timestamp}-{os.getpid()}.log"
+    return log_dir / f"{timestamp}-{os.getpid()}.log"
 
 
 def configure_debug_logging(argv: list[str] | None = None) -> Path | None:
-    """Enable --debug logging and propagate it to child processes via env."""
+    """Always-on logging: tee stdout/stderr to a timestamped log file in logs/.
+
+    The log file path is propagated to child processes via the
+    BANDORI_PET_DEBUG_LOG environment variable so all processes share
+    one log file per session.
+
+    The ``--debug`` flag is still consumed for backward compatibility
+    but is no longer required to enable logging.
+    """
     global _DEBUG_LOG_CONFIGURED, _DEBUG_LOG_FILE
     if argv is None:
         argv = sys.argv
-    debug_requested = _remove_debug_flag(argv)
+    _remove_debug_flag(argv)  # consume (no-op) for backward compat
     log_path = os.environ.get(DEBUG_LOG_ENV, "").strip()
-    if debug_requested and not log_path:
+    if not log_path:
         log_path = str(_new_debug_log_path())
         os.environ[DEBUG_LOG_ENV] = log_path
-    if not log_path:
-        return None
     if _DEBUG_LOG_CONFIGURED:
         return Path(log_path)
 
@@ -145,13 +169,14 @@ def configure_debug_logging(argv: list[str] | None = None) -> Path | None:
         path.parent.mkdir(parents=True, exist_ok=True)
         _DEBUG_LOG_FILE = open(path, "ab", buffering=0)
     except OSError:
+        print(f"[log] failed to open log file: {path}", file=sys.stderr)
         return None
 
     sys.stdout = _TextTee(sys.stdout, _DEBUG_LOG_FILE)
     sys.stderr = _TextTee(sys.stderr, _DEBUG_LOG_FILE)
     _DEBUG_LOG_CONFIGURED = True
     atexit.register(_close_debug_log)
-    print(f"[debug] logging to {path}", file=sys.stderr)
+    print(f"[log] logging to {path}", file=sys.stderr)
     return path
 
 
@@ -260,8 +285,10 @@ def _safe_shortcut_name(name: str) -> str:
 def ipc_server_name() -> str:
     override = os.environ.get("BANDORI_PET_IPC_SERVER_NAME", "").strip()
     if override:
+        print(f"ipc_server_name override: {override}")
         return override
     digest = hashlib.sha1(str(app_base_dir()).encode("utf-8")).hexdigest()[:12]
+    print(f"ipc_server_name digest: {digest}")
     return f"BandoriPet-{digest}"
 
 

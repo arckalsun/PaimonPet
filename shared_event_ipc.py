@@ -18,7 +18,7 @@ SIZE = HEADER.size + SLOT_COUNT * SLOT_SIZE
 def _shared_name() -> str:
     base = ipc_server_name()
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", base)
-    return f"BandoriPetSharedEvents-{safe}"
+    return f"Local\BandoriPetSharedEvents-{safe}"
 
 
 class SharedEventWriter:

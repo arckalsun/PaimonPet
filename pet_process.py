@@ -15,10 +15,10 @@ from pathlib import Path
 import glfw
 import OpenGL.GL as gl
 
-from click_chat import play_click_chat
+from click_chat import build_click_messages, call_llm_for_click
 from click_sound import play_click_sound
 from process_utils import app_base_dir, configure_debug_logging, process_program_and_args, set_windows_app_user_model_id
-from shared_event_ipc import SharedEventReader
+from shared_event_ipc import SharedEventReader, SharedEventWriter
 
 configure_debug_logging()
 
@@ -300,6 +300,7 @@ class Live2DGlRenderer:
             pass
 
     def start_action(self, action_name: str, character: str = ""):
+        print(f"[pet_process] start_action {action_name}, character:{character}")
         if self.model is None:
             return
         normalized = str(action_name or "").strip().lower().strip("[] \t\r\n")
@@ -328,11 +329,13 @@ class Live2DGlRenderer:
         }
         tag = tag_map.get(normalized, normalized)
         motion = self._find_motion(tag, character)
+        print(f"[pet_process] motion {motion}, character:{character}")
         if motion:
             self.start_motion(motion)
         self.set_expression(tag)
 
     def _find_motion(self, tag: str, character: str = "") -> str:
+        print(f"_find_motion tag:{tag}, character: {character}")
         if self.model is None or self.model.modelSetting is None:
             return ""
         tag_low = str(tag or "").lower()
@@ -354,6 +357,7 @@ class Live2DGlRenderer:
         if matches:
             return random.choice(matches)
         try:
+            print(f"resolveMotion tag:{tag}, character: {character}")
             return tag if self.model.modelSetting.resolveMotion(tag, 0) else ""
         except Exception:
             return ""
@@ -494,6 +498,8 @@ class LightweightPet:
         )
         self.radial = RadialMenuClient(self._on_radial_action, self._on_lock_toggled)
         self.shared_events = SharedEventReader()
+        self._shared_writer = SharedEventWriter()
+        self._last_chat_speech_time = 0.0
 
     def run(self) -> int:
         if not self.model_path:
@@ -558,6 +564,10 @@ class LightweightPet:
             self._handle_ai_event_payload(line.split("\t", 1)[1])
         elif line.startswith("CHAT_EVENT\t") or line.startswith("REMINDER_EVENT\t"):
             self._handle_action_event_payload(line.split("\t", 1)[1])
+        elif line.startswith("RANDOM_MOTION\t"):
+            parts = line.split("\t", 1)
+            if len(parts) == 2 and parts[1] == self.character:
+                self.renderer.start_random_motion()
         elif line.startswith("PREVIEW_MOTION\t"):
             parts = line.split("\t", 4)
             if len(parts) >= 4 and parts[1] == self.character:
@@ -590,6 +600,7 @@ class LightweightPet:
 
     def _handle_action_event_payload(self, payload: str):
         try:
+            print(f"_handle_action_event_payload: {payload}")
             event = json.loads(payload)
         except json.JSONDecodeError:
             return
@@ -598,6 +609,16 @@ class LightweightPet:
         action = str(event.get("action") or "").strip()
         if action:
             self.renderer.start_action(action, self.character)
+        text = str(event.get("text") or "").strip()
+        if text:
+            CHAT_SPEECH_COOLDOWN = 1.0
+            now = time.time()
+            if now - self._last_chat_speech_time >= CHAT_SPEECH_COOLDOWN:
+                self._last_chat_speech_time = now
+                self._trigger_chat_event_speech(text)
+            else:
+                remaining = CHAT_SPEECH_COOLDOWN - (now - self._last_chat_speech_time)
+                print(f"[pet_process] chat speech throttled, {remaining:.1f}s remaining")
 
     def _event_targets_this_pet(self, event: dict) -> bool:
         target = str(event.get("character") or event.get("target_character") or "").strip()
@@ -745,12 +766,86 @@ class LightweightPet:
         self._set_mouse_passthrough(not self.renderer.hit_at(lx, ly))
 
     def _on_click(self, x: float, y: float):
+        print(f'pet_process_on_click: {x}, {y}')
         if self.radial.visible:
             self.radial.send("CLOSE")
             return
         play_click_sound(self.character)
-        play_click_chat(self.character)
+        self._trigger_click_chat_with_bubble()
         self.renderer.start_random_motion()
+
+    def _trigger_click_chat_with_bubble(self):
+        """Call play_click_chat and emit the returned text via SharedEvent."""
+        import threading
+
+        def _run():
+            try:
+                print(f"[pet_process] _trigger_click_chat_with_bubble: starting for {self.character}")
+                config = _load_config()
+                if not config.get("llm_api_url") or not config.get("tts_enabled", False):
+                    print(f"[pet_process] LLM or TTS not enabled, skipping")
+                    return
+                config = dict(config)
+                config["tts_streaming"] = False
+                messages = build_click_messages(self.character, config)
+                if not messages:
+                    print(f"[pet_process] build_click_messages returned empty")
+                    return
+                text = call_llm_for_click(messages, config)
+                if not text:
+                    print(f"[pet_process] LLM returned empty text")
+                    return
+                print(f"[pet_process] LLM got text: {repr(text)}")
+                # Emit text to pet_window via SharedEvent for bubble display
+                safe_text = text[:200].replace("\t", " ").replace("\n", " ")
+                self._shared_writer.write_line(f"CLICK_CHAT_TEXT\t{self.character}\t{safe_text}")
+                print(f"[pet_process] SharedEvent written: CLICK_CHAT_TEXT\\t{self.character}\\t{safe_text}")
+                # Also play the TTS audio
+                from click_chat import play_click_chat_audio
+                play_click_chat_audio(text, self.character, config)
+            except Exception as e:
+                import traceback
+                print(f"[pet_process] _trigger_click_chat_with_bubble error: {e}")
+                traceback.print_exc()
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
+
+    def _trigger_chat_event_speech(self, message_text: str):
+        """收到外部聊天消息后，LLM 根据消息内容生成一句话并 TTS 播报。"""
+        import threading
+
+        def _run():
+            try:
+                print(f"[pet_process] _trigger_chat_event_speech: starting for {self.character}")
+                config = _load_config()
+                if not config.get("llm_api_url") or not config.get("tts_enabled", False):
+                    print(f"[pet_process] LLM or TTS not enabled, skipping")
+                    return
+                config = dict(config)
+                config["tts_streaming"] = False
+                from click_chat import build_chat_event_messages, call_llm_for_click, play_click_chat_audio
+                messages = build_chat_event_messages(self.character, message_text, config)
+                if not messages:
+                    print(f"[pet_process] build_chat_event_messages returned empty")
+                    return
+                text = call_llm_for_click(messages, config)
+                if not text:
+                    print(f"[pet_process] LLM returned empty text")
+                    return
+                print(f"[pet_process] LLM got text: {repr(text)}")
+                safe_text = text[:200].replace("\t", " ").replace("\n", " ")
+                self._shared_writer.write_line(f"CLICK_CHAT_TEXT\t{self.character}\t{safe_text}")
+                # Signal main thread to start random motion — fires before TTS starts
+                self._shared_writer.write_line(f"RANDOM_MOTION\t{self.character}")
+                play_click_chat_audio(text, self.character, config)
+            except Exception as e:
+                import traceback
+                print(f"[pet_process] _trigger_chat_event_speech error: {e}")
+                traceback.print_exc()
+
+        thread = threading.Thread(target=_run, daemon=True)
+        thread.start()
 
     def _show_radial_menu(self, gx: int, gy: int):
         self._set_mouse_passthrough(False)
@@ -885,5 +980,173 @@ def main():
         return 1
 
 
+# ---------------------------------------------------------------------------
+# Standalone debug entry point
+# ---------------------------------------------------------------------------
+
+def _debug_main():
+    """Debug: trigger click-chat bubble for Paimon without running the full pet window."""
+    import argparse
+    from click_chat import build_click_messages, call_llm_for_click, _load_config
+    from click_sound import _play_wav_with_sounddevice, _read_audio_data, _character_audio_path
+    from shared_event_ipc import SharedEventWriter
+
+    print("[debug] Starting click-chat debug for Paimon...")
+
+    config = _load_config()
+    print(f"[debug] llm_api_url: {config.get('llm_api_url', '')}")
+    print(f"[debug] tts_api_url: {config.get('tts_api_url', '')}")
+    print(f"[debug] tts_enabled: {config.get('tts_enabled', False)}")
+
+    character = "paimon"
+    config = dict(config)
+    config["tts_streaming"] = False
+
+    print("[debug] Building messages...")
+    messages = build_click_messages(character, config)
+    if not messages:
+        print("[debug] build_click_messages returned empty!")
+        return
+    print(f"[debug] messages built, count={len(messages)}")
+
+    print("[debug] Calling LLM...")
+    text = call_llm_for_click(messages, config)
+    if not text:
+        print("[debug] LLM returned empty text!")
+        return
+    print(f"[debug] LLM returned: {repr(text)}")
+
+    print("[debug] Writing SharedEvent CLICK_CHAT_TEXT...")
+    writer = SharedEventWriter()
+    safe_text = text[:200].replace("\t", " ").replace("\n", " ")
+    writer.write_line(f"CLICK_CHAT_TEXT\t{character}\t{safe_text}")
+    writer.close()
+    print(f"[debug] SharedEvent written: CLICK_CHAT_TEXT\\t{character}\\t{safe_text}")
+
+    print("[debug] Now playing TTS audio (blocking)...")
+    from click_chat import _call_tts, _play_wav_bytes
+    audio = _call_tts(text, character, config)
+    if audio:
+        print(f"[debug] TTS got {len(audio)} bytes, playing...")
+        _play_wav_bytes(audio)
+        print("[debug] TTS playback done.")
+    else:
+        print("[debug] TTS returned empty audio!")
+
+    print("[debug] Debug complete.")
+
+
+def _debug_chat_event_main():
+    character = "anon"
+    costume = ""
+    for i, arg in enumerate(sys.argv):
+        if arg == "--character" and i + 1 < len(sys.argv):
+            character = sys.argv[i + 1]
+        elif arg == "--costume" and i + 1 < len(sys.argv):
+            costume = sys.argv[i + 1]
+
+    print(f"[debug-chat-event] Starting LightweightPet for character={character}, costume={costume}")
+    config = _load_config()
+    entry = _model_entry(config, character, costume)
+    model_path = entry.get("path", "")
+    if not model_path:
+        print(f"[debug-chat-event] ERROR: No model path found for {character}/{costume}")
+        return 1
+
+    class _Args:
+        pass
+    args = _Args()
+    args.character = character
+    args.costume = costume
+    args.model_path = model_path
+    args.index = 0
+    args.group_characters = json.dumps([character])
+
+    pet = LightweightPet(args)
+    if not glfw.init():
+        print("[debug-chat-event] Failed to init GLFW")
+        return 3
+
+    writer = SharedEventWriter()
+    try:
+        pet._create_window()
+        glfw.make_context_current(pet.window)
+        glfw.swap_interval(1 if pet.vsync else 0)
+        pet.renderer.init_gl()
+        pet.renderer.load_model(pet.model_path)
+        if not pet.hide:
+            glfw.show_window(pet.window)
+
+        print(f"[debug-chat-event] LightweightPet window created. Testing CHAT_EVENT handling...")
+        print(f"[debug-chat-event] Events injected via SharedEventWriter every 3s. Press ESC to exit.\n")
+
+        test_events = [
+            {"action": "Idle", "character": character, "text": "surprised action"},
+            {"action": "TapBody", "character": character, "text": "surprised action"},
+            {"action": "TapHead", "character": character, "text": "surprised action"},
+            {"action": "TapSpecial", "character": character, "text": "surprised action"},
+            {"action": "TapHands", "character": character, "text": "surprised action"},
+            {"action": "TapHands", "character": character, "text": "surprised action"},
+            {"action": "Shake", "character": character, "text": "surprised action"},
+            {"action": "Start", "character": character, "text": "surprised action"},
+            {"action": "Idle", "character": character, "text": "surprised action"},
+            {"action": "surprised", "character": character, "text": "surprised action"},
+            {"action": "smile",     "character": character, "text": "smile action"},
+            {"action": "angry",     "character": character, "text": "angry action"},
+            {"action": "sad",       "character": "other",   "text": "→ SHOULD BE FILTERED (other char)"},
+            {"action": "",          "character": character, "text": "→ SHOULD BE NO-OP (empty action)"},
+        ]
+
+        event_index = 0
+        last_inject = 0.0
+        inject_interval = 3.0
+        frame_interval = 1.0 / pet.fps
+        next_frame = time.monotonic()
+
+        while not glfw.window_should_close(pet.window):
+            glfw.poll_events()
+            pet._poll_shared_events()
+            pet._poll_head_tracking()
+            pet._update_mouse_passthrough()
+
+            now = time.monotonic()
+            if event_index < len(test_events) and now - last_inject >= inject_interval:
+                event = test_events[event_index]
+                note = event.pop("text")
+                expected = f"action='{event['action']}', char='{event.get('character', '')}'"
+                print(f">>> [{event_index+1}/{len(test_events)}] CHAT_EVENT {expected}  ({note})")
+                if event.get("character") and event["character"] != character:
+                    print(f"    → character mismatch — should be FILTERED by _event_targets_this_pet")
+                line = f"CHAT_EVENT\t{json.dumps(event, ensure_ascii=False)}"
+                writer.write_line(line)
+                event_index += 1
+                last_inject = now
+
+            if now >= next_frame:
+                pet.renderer.draw()
+                glfw.swap_buffers(pet.window)
+                next_frame = now + frame_interval
+            else:
+                time.sleep(min(0.004, next_frame - now))
+
+        print(f"\n[debug-chat-event] Done. {event_index}/{len(test_events)} events sent.")
+    finally:
+        writer.close()
+        pet._save_position()
+        pet.shared_events.close()
+        pet.radial.close(force=True)
+        pet.renderer.dispose()
+        if pet.window is not None:
+            glfw.destroy_window(pet.window)
+        glfw.terminate()
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    if "--debug-click" in sys.argv:
+        _debug_main()
+    elif "--debug-chat-event" in sys.argv:
+        _debug_chat_event_main()
+    else:
+        sys.exit(main())
+

@@ -439,19 +439,24 @@ class Live2DWidget(QOpenGLWidget):
                 return
 
         if event.button() != Qt.MouseButton.LeftButton:
+            print(f"[Live2DWidget] mousePressEvent: not left button, returning")
             return super().mousePressEvent(event)
-            
+
         pos = event.scenePosition()
-        self._pressed_on_model = self._is_model_hit_at(pos.x(), pos.y())
+        hit = self._is_model_hit_at(pos.x(), pos.y())
+        self._pressed_on_model = hit
+        print(f"[Live2DWidget] mousePressEvent: hit={hit}, drag_locked={self._drag_locked}")
         if self._drag_locked:
+            print(f"[Live2DWidget] mousePressEvent: drag_locked=True, returning early")
             return super().mousePressEvent(event)
-            
+
         if self._pressed_on_model:
             self._dragging = True
             self._drag_moved = False
             gpos = event.globalPosition()
             self._drag_start_x = self._drag_origin_x = gpos.x()
             self._drag_start_y = self._drag_origin_y = gpos.y()
+            print(f"[Live2DWidget] mousePressEvent: started dragging from ({gpos.x()}, {gpos.y()})")
 
     def mouseReleaseEvent(self, event):
         pos = event.scenePosition()
@@ -470,17 +475,24 @@ class Live2DWidget(QOpenGLWidget):
 
         should_click = False
         if event.button() == Qt.MouseButton.LeftButton:
+            pressed = self._pressed_on_model
+            drag_moved = self._drag_moved
+            callback = self._click_callback is not None
+            hit = self._is_model_hit_at(x, y)
             should_click = (
-                self._pressed_on_model and 
-                not self._drag_moved and 
-                self._click_callback and 
-                self._is_model_hit_at(x, y)
+                pressed and
+                not drag_moved and
+                callback and
+                hit
             )
+            print(f"[Live2DWidget] mouseRelease: pressed={pressed}, drag_moved={drag_moved}, has_callback={callback}, hit={hit}, should_click={should_click}")
             self._pressed_on_model = False
 
         self._dragging = False
         if should_click:
-            self._click_callback(x, y, self.hit_area_name_at(x, y))
+            area = self.hit_area_name_at(x, y)
+            print(f"[Live2DWidget] Triggering click callback: x={x}, y={y}, area={area}")
+            self._click_callback(x, y, area)
 
     def contextMenuEvent(self, event):
         if self._suppress_next_context_menu:

@@ -394,12 +394,15 @@ class TTSRequestWorker(QThread):
                 payload["prompt_text"] = prompt_text
             self._apply_qwen_lora(payload)
 
+            print(f"[TTSRequestWorker] REQUEST: stream={streaming}, config_tts_streaming={self._config.get('tts_streaming')}, payload_media_type={payload.get('media_type')}")
             response = _requests().post(self._tts_url(), json=payload, stream=streaming, timeout=120)
             if response.status_code != 200:
                 self.error.emit(f"TTS HTTP {response.status_code}: {response.text[:240]}")
                 return
+            print(f"[TTSRequestWorker] RESPONSE: status={response.status_code}, content_type={response.headers.get('Content-Type', '')}")
             if streaming:
                 content_type = response.headers.get("Content-Type", "")
+                print(f"[TTSRequestWorker] STREAMING branch: content_type={content_type}")
                 if "application/octet-stream" in content_type:
                     self._read_framed_stream(response)
                 else:
@@ -410,6 +413,7 @@ class TTSRequestWorker(QThread):
                         if chunk:
                             self.audio_ready.emit(self.sequence, self.generation, chunk, "ogg")
             elif response.content:
+                print(f"[TTSRequestWorker] NON-STREAMING branch: response.content length={len(response.content)}")
                 self.audio_ready.emit(self.sequence, self.generation, response.content, "wav")
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
@@ -418,6 +422,7 @@ class TTSRequestWorker(QThread):
             self.error.emit(f"TTS: {exc}")
 
     def _read_framed_stream(self, response):
+        print(f"[TTSRequestWorker] _read_framed_stream: starting")
         buffer = bytearray()
         expected_size = None
         for chunk in response.iter_content(chunk_size=65536):
@@ -432,6 +437,7 @@ class TTSRequestWorker(QThread):
                     if len(buffer) < 4:
                         break
                     expected_size = struct.unpack(">I", buffer[:4])[0]
+                    print(f"[TTSRequestWorker] _read_framed_stream: read frame header expected_size={expected_size}")
                     del buffer[:4]
                 if len(buffer) < expected_size:
                     break
@@ -439,6 +445,7 @@ class TTSRequestWorker(QThread):
                 del buffer[:expected_size]
                 expected_size = None
                 if audio:
+                    print(f"[TTSRequestWorker] _read_framed_stream: emitting audio frame len={len(audio)}")
                     self.audio_ready.emit(self.sequence, self.generation, audio, "ogg")
 
     def _tts_url(self) -> str:

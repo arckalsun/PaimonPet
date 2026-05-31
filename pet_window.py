@@ -16,8 +16,9 @@ from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QStackedLayout, QSystemTrayIcon
 
-from click_chat import play_click_chat
 from click_sound import play_click_sound
+from action_bus import publish_lip_sync
+from chat_config_snapshots import tts_config_snapshot
 from app_theme import apply_app_theme, _THEME_ON, _THEME_OFF, _THEME_FOLLOW_SYSTEM
 from i18n_manager import tr as _tr, set_language
 from live2d_quality import clamp_live2d_scale, normalize_live2d_quality
@@ -262,9 +263,15 @@ class PetWindow(QWidget):
         self._compact_ai_window_enabled = bool(self._cfg.get("compact_ai_window_enabled", False))
         self._ai_event_overlay_enabled = bool(self._cfg.get("ai_event_overlay_enabled", False))
         self._chat_integration_overlay_enabled = bool(self._cfg.get("chat_integration_overlay_enabled", True))
+        self._shared_events_reader = SharedEventReader()
+        self._shared_events_poll_timer = QTimer(self)
+        self._shared_events_poll_timer.setInterval(100)
+        self._shared_events_poll_timer.timeout.connect(self._poll_shared_events)
+        self._shared_events_poll_timer.start()
         self._chat_process = None
         self._settings_process = None
         self._entrance_anim = None
+        self._fly_away_anim = None
         self._pixel_mode = self._configured_pet_mode() == "pixel"
         self._pixel_frames = None
         self._pixel_ready = False
@@ -278,6 +285,8 @@ class PetWindow(QWidget):
         self._exp_map_cache = ({}, [])
         self._exp_map_cache_id = None
         self._click_expression_hold_until = 0.0
+        self._last_click_tts_at = 0.0
+        self._click_tts_cooldown_seconds = 2.0
         now = time.monotonic()
         self._last_user_interaction_at = now
         self._last_context_idle_action_at = 0.0
@@ -307,6 +316,13 @@ class PetWindow(QWidget):
         self._ipc_socket.readyRead.connect(self._read_ipc_messages)
         self._ipc_socket.disconnected.connect(self._schedule_ipc_reconnect)
         self._ipc_socket.errorOccurred.connect(lambda _error: self._schedule_ipc_reconnect())
+
+        # TTS for click-to-speak (uses main TTS system with lip sync)
+        self._tts_player = None
+        self._tts_worker = None
+        self._tts_enabled = bool(self._cfg.get("tts_enabled", False)) if self._cfg else False
+        self._init_tts()
+
         self._position_save_timer = QTimer(self)
         self._position_save_timer.setSingleShot(True)
         self._position_save_timer.setInterval(250)
@@ -701,6 +717,54 @@ class PetWindow(QWidget):
         msg = f"PEER_POS\t{payload}"
         self._ipc_socket.write((msg + "\n").encode("utf-8"))
         self._ipc_socket.flush()
+
+    def _poll_shared_events(self):
+        """Poll SharedEventReader for CLICK_CHAT_TEXT events from pet_process."""
+        if self._shared_events_reader is None:
+            return
+        lines = self._shared_events_reader.poll_lines()
+        if lines:
+            print(f"[PetWindow] SharedEvent received: {lines}")
+        else:
+            print(f"[PetWindow] SharedEvent received: {lines}")
+            # Periodically confirm the reader is alive
+            if not hasattr(self, "_shared_events_poll_count"):
+                self._shared_events_poll_count = 0
+            self._shared_events_poll_count += 1
+            if self._shared_events_poll_count % 100 == 0:
+                print(f"[PetWindow] SharedEvent reader alive, poll_count={self._shared_events_poll_count}, compact_enabled={self._compact_ai_window_enabled}")
+        for line in lines:
+            self._handle_shared_event_line(line)
+
+    def _handle_shared_event_line(self, line: str):
+        """Handle events from SharedEvent IPC."""
+        if line.startswith("CLICK_CHAT_TEXT\t"):
+            parts = line.split("\t", 2)
+            if len(parts) >= 3:
+                char = parts[1]
+                text = parts[2]
+                if char == self._current_char:
+                    self._show_click_chat_bubble(text)
+
+    def _show_click_chat_bubble(self, text: str):
+        """Show a temporary speech bubble with the character's click-chat line."""
+        print(f"[PetWindow] _show_click_chat_bubble: text={repr(text)}, compact_enabled={self._compact_ai_window_enabled}, char={self._current_char}")
+        if not text:
+            return
+        # Ensure compact_ai_window is created and synced
+        self._sync_compact_ai_window(force_visible=False)
+        if self._compact_ai_window is None:
+            print(f"[PetWindow] _show_click_chat_bubble: compact_ai_window is None after sync!")
+            return
+        event = {
+            "state": "done",
+            "mode": "replace",
+            "text": text,
+            "title": "",
+            "source": self._current_char,
+            "ttl_ms": 4000,
+        }
+        self._compact_ai_window.apply_ai_event(event)
 
     def _handle_peer_pos(self, data: dict):
         """处理其他角色的窗口位置信息"""
@@ -1440,15 +1504,22 @@ class PetWindow(QWidget):
         return bool(self._live2d_widget._dragging or self._pixel_widget._dragging)
 
     def _on_click(self, x: float | None = None, y: float | None = None, area_name: str = ""):
+        print(f"[PetWindow] _on_click called: x={x}, y={y}, area_name={area_name}, char={self._current_char}")
         self._note_user_interaction()
         self._refresh_topmost_for_interaction(force=True)
         if self._is_radial_menu_visible():
+            print("[PetWindow] Radial menu visible, closing")
             self._send_radial_menu_command("CLOSE")
             return
+        print(f"[PetWindow] Calling play_click_sound for char={self._current_char}")
         play_click_sound(self._current_char)
-        play_click_chat(self._current_char)
+        if self._tts_enabled:
+            print(f"[PetWindow] TTS enabled, calling _tts_click_chat")
+            self._tts_click_chat()
         if self._pixel_mode or x is None or y is None:
+            print(f"[PetWindow] Pixel mode or coords None - skipping motion: pixel={self._pixel_mode}, x={x}, y={y}")
             return
+        print(f"[PetWindow] Calling _trigger_click_motion")
         self._trigger_click_motion(float(x), float(y), area_name)
 
     def _trigger_click_motion(self, x: float, y: float, area_name: str = ""):
@@ -1566,6 +1637,71 @@ class PetWindow(QWidget):
         if expression not in model.expressions:
             return
         model.SetExpression(expression)
+
+    # -------------------------------------------------------------------------
+    # TTS click-to-speak (uses main TTS system with lip sync)
+    # -------------------------------------------------------------------------
+
+    def _init_tts(self):
+        """Initialize TTSPlayer for click-to-speak lip sync."""
+        if not self._tts_enabled:
+            return
+        try:
+            from tts_manager import TTSPlayer, TTSRequestWorker
+        except (ImportError, OSError):
+            self._tts_enabled = False
+            return
+        self._tts_player = TTSPlayer(self)
+        self._tts_player.mouth_pose_changed.connect(self._on_tts_mouth_pose_changed)
+        self._tts_player.playback_finished.connect(self._on_tts_playback_finished)
+        self._tts_player.error.connect(self._on_tts_error)
+
+    def _tts_click_chat(self):
+        """Generate and speak a short line when pet is clicked, with lip sync."""
+        if not self._tts_enabled or not self._tts_player:
+            return
+        now = time.monotonic()
+        if now - self._last_click_tts_at < self._click_tts_cooldown_seconds:
+            print(f"[PetWindow] _tts_click_chat: throttled (last={self._last_click_tts_at:.2f}, now={now:.2f})")
+            return
+        self._last_click_tts_at = now
+        from click_chat import build_click_messages, call_llm_for_click
+        config = tts_config_snapshot(self._cfg) if self._cfg else {}
+        if not config.get("llm_api_url") or not config.get("tts_api_url"):
+            return
+        # Force non-streaming for click-to-speak to avoid Qwen3TTS framed stream hang
+        config = dict(config)
+        config["tts_streaming"] = False
+        print(f"[PetWindow] _tts_click_chat: using tts_streaming=False to avoid Qwen3TTS hang")
+        try:
+            messages = build_click_messages(self._current_char, config)
+            if not messages:
+                return
+            text = call_llm_for_click(messages, config)
+            if not text:
+                return
+            self._tts_player.prepare_lip_sync_text(text, config.get("tts_language", "Chinese") or "Chinese")
+            worker = TTSRequestWorker(0, 0, text, self._current_char, config, self)
+            worker.audio_ready.connect(self._on_tts_audio_ready)
+            worker.error.connect(self._on_tts_error)
+            worker.finished.connect(lambda: None)
+            worker.start()
+            self._tts_worker = worker
+        except Exception:
+            pass
+
+    def _on_tts_mouth_pose_changed(self, level: float, form: float):
+        publish_lip_sync(self._current_char, level, form)
+
+    def _on_tts_playback_finished(self):
+        publish_lip_sync(self._current_char, 0.0, 0.0)
+
+    def _on_tts_audio_ready(self, sequence: int, generation: int, audio: bytes, media_type: str):
+        if self._tts_player and audio:
+            self._tts_player.enqueue(audio, media_type)
+
+    def _on_tts_error(self, error_msg: str):
+        pass
 
     def _choose_click_action_motion(self, region: str) -> str:
         from live2d_click_actions import click_motion_auto_buckets
@@ -1800,6 +1936,7 @@ class PetWindow(QWidget):
         process.setProgram(program)
         process.setArguments(arguments)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        process.readyReadStandardOutput.connect(lambda p=process: self._read_chat_process_output(p))
         process.readyReadStandardError.connect(lambda p=process: self._read_chat_process_error(p))
         process.finished.connect(lambda *args, p=process: self._on_chat_process_finished(p))
         process.errorOccurred.connect(lambda _error, p=process: self._on_chat_process_finished(p))
@@ -1950,9 +2087,12 @@ class PetWindow(QWidget):
         self._compact_ai_window.apply_ai_event(event)
 
     def _handle_chat_event(self, event: dict):
+        print(f"[PetWindow] _handle_chat_event called: {event}")
         if not isinstance(event, dict):
+            print(f"[PetWindow] _handle_chat_event: event is not a dict, returning")
             return
         if not self._chat_integration_overlay_enabled:
+            print(f"[PetWindow] _handle_chat_event: chat_integration_overlay not enabled, returning")
             return
         target = str(
             event.get("character")
@@ -1960,28 +2100,35 @@ class PetWindow(QWidget):
             or ""
         ).strip()
         if target and target != self._current_char:
+            print(f"[PetWindow] _handle_chat_event: event targets '{target}', current is '{self._current_char}', returning")
             return
 
         action = str(event.get("action", "") or "").strip()
         if action:
+            print(f"[PetWindow] _handle_chat_event: triggering action '{action}'")
             self._on_chat_action(action)
 
         if not self._compact_ai_window_enabled:
+            print(f"[PetWindow] _handle_chat_event: compact_ai_window not enabled, returning")
             return
         if not self.isVisible():
+            print(f"[PetWindow] _handle_chat_event: pet window not visible, returning")
             return
         should_position = (
             self._compact_ai_window is None
             or not self._compact_ai_window.isVisible()
             or bool(event.get("anchor_to_pet"))
         )
+        print(f"[PetWindow] _handle_chat_event: syncing compact AI window, should_position={should_position}")
         self._sync_compact_ai_window(
             allow_create=True,
             force_visible=True,
             reposition=should_position,
         )
         if self._compact_ai_window is None:
+            print(f"[PetWindow] _handle_chat_event: compact_ai_window still None after sync, returning")
             return
+        print(f"[PetWindow] _handle_chat_event: applying AI event to compact window")
         self._compact_ai_window.apply_ai_event(event)
 
     def _handle_reminder_event(self, event: dict):
@@ -2014,6 +2161,11 @@ class PetWindow(QWidget):
         if self._compact_ai_window is None:
             return
         self._compact_ai_window.apply_ai_event(event)
+
+    def _read_chat_process_output(self, process: QProcess):
+        data = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
+        if data:
+            print(data)
 
     def _read_chat_process_error(self, process: QProcess):
         data = bytes(process.readAllStandardError()).decode("utf-8", errors="replace").strip()
@@ -2120,6 +2272,34 @@ class PetWindow(QWidget):
             return
         self._compact_ai_window.follow_pet_delta(dx, dy, self.geometry())
 
+    def _fly_away(self):
+        """Animate the pet window flying to the opposite side of the screen."""
+        if self._fly_away_anim is not None:
+            self._fly_away_anim.stop()
+            self._fly_away_anim = None
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        geo = screen.availableGeometry()
+        cx = geo.left() + geo.width() // 2
+        current_x = self.x()
+        current_y = self.y()
+        if current_x < cx:
+            target_x = geo.right() - self.width()
+        else:
+            target_x = geo.left()
+        target_y = max(geo.top(), min(current_y, geo.bottom() - self.height()))
+        self._fly_away_anim = QPropertyAnimation(self, b"pos", self)
+        self._fly_away_anim.setDuration(800)
+        self._fly_away_anim.setStartValue(self.pos())
+        self._fly_away_anim.setEndValue(QPoint(target_x, target_y))
+        self._fly_away_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fly_away_anim.finished.connect(self._on_fly_away_finished)
+        self._fly_away_anim.start()
+
+    def _on_fly_away_finished(self):
+        self._fly_away_anim = None
+
     def _on_chat_action(self, action_name: str):
         self._note_user_interaction()
         model = self._live2d_widget.model
@@ -2130,6 +2310,9 @@ class PetWindow(QWidget):
         normalized = action_name.strip().lower()
         normalized = normalized.strip("[] \t\r\n")
         normalized = normalized.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+
+        if normalized in {"angry", "frustrated"}:
+            self._fly_away()
 
         exp_names = list(model.expressions.keys())
         exp_cache_id = id(model.expressions)
@@ -2526,10 +2709,16 @@ class PetWindow(QWidget):
         process.setProgram(program)
         process.setArguments(arguments)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        process.readyReadStandardOutput.connect(lambda p=process: self._read_settings_process_output(p))
         process.readyReadStandardError.connect(lambda p=process: self._read_settings_process_error(p))
         process.finished.connect(lambda *args, p=process: self._on_settings_process_finished(p))
         self._settings_process = process
         process.start()
+
+    def _read_settings_process_output(self, process: QProcess):
+        data = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
+        if data:
+            print(data)
 
     def _read_settings_process_error(self, process: QProcess):
         data = bytes(process.readAllStandardError()).decode("utf-8", errors="replace").strip()

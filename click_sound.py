@@ -212,6 +212,7 @@ def play_click_sound(character: str, blocking: bool = False):
         If ``True``, block the calling thread until playback finishes
         (useful for tests).  Defaults to ``False``.
     """
+    print(f'play_click_sound： {character}, blocking={blocking}')
     if not _CLICK_SOUND_ENABLED:
         return
 

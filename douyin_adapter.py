@@ -75,7 +75,9 @@ class DouyinAdapter(QObject):
 
     def on_event(self, event: dict) -> None:
         """Push a normalized Douyin event into the buffer (any thread)."""
+        print(f"[DouyinAdapter] on_event called: {event}")
         self._buffer.add(event)
+        print(f"[DouyinAdapter] Buffer size after add: {self._buffer.pending_count()}")
 
     # ── Consumer (Qt main thread via QTimer) ──────────────────────────────
 
@@ -87,6 +89,7 @@ class DouyinAdapter(QObject):
         for event in batch:
             try:
                 if self._callback is not None:
+                    print(f"[DouyinAdapter] Dispatching event to callback: {event}")
                     self._callback(event)
             except Exception as exc:
                 print(f"DouyinAdapter dispatch error: {exc}")

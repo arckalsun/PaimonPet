@@ -23,6 +23,7 @@ from PySide6.QtNetwork import QLocalServer
 from shiboken6 import isValid
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
+from compact_ai_window import CompactAIWindow
 from live2d_widget import Live2DWidget
 from model_manager import ModelManager
 from config_manager import ConfigManager
@@ -36,7 +37,7 @@ from onebot_message import onebot_event_mentions_self
 from database_manager import DatabaseManager
 from tray_utils import keep_tray_icon_visible, load_tray_icon
 from alarm_manager import ReminderScheduler
-from shared_event_ipc import SharedEventWriter
+from shared_event_ipc import SharedEventWriter, SharedEventReader
 
 
 class AiEventBridge(QObject):
@@ -88,13 +89,14 @@ def main():
     mgr = ModelManager()
     pet_window_ref = {"processes": []}
     ipc_ref = {"clients": [], "buffers": {}, "lock": threading.RLock()}
-    shared_event_ref = {"writer": SharedEventWriter()}
+    shared_event_ref = {"writer": SharedEventWriter(), "reader": SharedEventReader()}
     ai_status_ref = {"server": None}
     chat_integration_ref = {"server": None, "db": None, "lock": threading.RLock()}
     napcat_ref = {"client": None, "workers": [], "lock": threading.RLock()}
     douyin_ref = {"adapter": None}
     reminder_ref = {"scheduler": None}
     ai_event_bridge = AiEventBridge()
+    compact_ai_window_ref = {"window": None}
 
     char = cfg.get("character", "")
     costume = cfg.get("costume", "")
@@ -149,6 +151,10 @@ def main():
             writer.write_line("SHUTDOWN")
             writer.close()
             shared_event_ref["writer"] = None
+        reader = shared_event_ref.get("reader")
+        if reader is not None:
+            reader.close()
+            shared_event_ref["reader"] = None
         close_pet_processes(force=True)
         close_settings_process(force=True)
         close_chat_process(force=True)
@@ -317,7 +323,9 @@ def main():
     def broadcast_chat_overlay(event: dict, stored: dict):
         summary = stored.get("unread", {}) if isinstance(stored, dict) else {}
         total = int(summary.get("total_unread") or 0)
+        print(f"[Main] broadcast_chat_overlay: total_unread={total}")
         if total <= 0:
+            print("[Main] broadcast_chat_overlay: no unread messages, returning early")
             return
         overlay = {
             "source": str(event.get("platform") or event.get("source") or "chat"),
@@ -329,15 +337,20 @@ def main():
             "ttl_ms": int(event.get("ttl_ms") or 9000),
             "anchor_to_pet": True,
         }
+        print(f"[Main] broadcast_chat_overlay: sending CHAT_EVENT: {overlay}")
         character = (event.get("character") or event.get("target_character") or "").strip()
         if character:
             overlay["character"] = character
         ai_event_bridge.line_received.emit(f"CHAT_EVENT\t{json.dumps(overlay, ensure_ascii=False)}")
 
     def handle_chat_integration_message(event: dict) -> dict:
+        print(f"[Main] handle_chat_integration_message called with event: {event}")
         with chat_integration_ref["lock"]:
             stored = chat_integration_db().add_external_chat_message(event)
+        print(f"[Main] add_external_chat_message returned stored: {stored}")
+        print(f"[Main] duplicate flag: {stored.get('duplicate')}")
         if not stored.get("duplicate"):
+            print(f"[Main] Non-duplicate event, calling broadcast_chat_overlay")
             broadcast_chat_overlay(event, stored)
             # Notification model: the overlay copy already lives on the pet side
             # and self-clears after its TTL, so clear the unread backlog now to
@@ -860,10 +873,16 @@ def main():
             process.setProgram(program)
             process.setArguments(arguments)
             process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+            process.readyReadStandardOutput.connect(lambda p=process: _read_process_output(p))
             process.readyReadStandardError.connect(lambda p=process: _read_process_error(p))
             process.finished.connect(lambda *args, p=process: clear_pet_process(p))
             pet_window_ref["processes"].append(process)
             process.start()
+
+    def _read_process_output(process):
+        data = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
+        if data:
+            print(data)
 
     def _read_process_error(process):
         data = bytes(process.readAllStandardError()).decode("utf-8", errors="replace").strip()
@@ -942,6 +961,7 @@ def main():
         process.setProgram(program)
         process.setArguments(arguments)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        process.readyReadStandardOutput.connect(lambda p=process: _read_process_output(p))
         process.readyReadStandardError.connect(lambda p=process: _read_process_error(p))
         process.finished.connect(lambda *args, p=process: clear_chat_process(p))
         process.errorOccurred.connect(lambda _error, p=process: clear_chat_process(p))
@@ -1024,6 +1044,7 @@ def main():
         process.setProgram(program)
         process.setArguments(arguments)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        process.readyReadStandardOutput.connect(lambda p=process: _read_process_output(p))
         process.readyReadStandardError.connect(lambda p=process: _read_process_error(p))
         process.finished.connect(lambda *args, p=process: on_settings_process_finished(p))
         settings_process_ref["process"] = process
@@ -1066,6 +1087,49 @@ def main():
     signal_pump_timer.setInterval(100)
     signal_pump_timer.timeout.connect(lambda: None)
     signal_pump_timer.start()
+
+    # Poll SharedEventReader for click-chat bubbles from pet_process
+    shared_event_poll_timer = QTimer(app)
+    shared_event_poll_timer.setInterval(200)
+    shared_event_poll_timer.timeout.connect(
+        lambda: _poll_shared_events_for_click_chat(shared_event_ref, compact_ai_window_ref, mgr, cfg)
+    )
+    shared_event_poll_timer.start()
+
+    def _poll_shared_events_for_click_chat(shared_event_ref, compact_ai_window_ref, mgr, cfg):
+        reader = shared_event_ref.get("reader")
+        if reader is None:
+            return
+        lines = reader.poll_lines()
+        for line in lines:
+            if not line.startswith("CLICK_CHAT_TEXT\t"):
+                continue
+            parts = line.split("\t", 2)
+            if len(parts) < 3:
+                continue
+            _prefix, character, text = parts
+            _show_click_chat_bubble_in_compact_window(character, text, compact_ai_window_ref, mgr, cfg)
+
+    def _show_click_chat_bubble_in_compact_window(character, text, compact_ai_window_ref, mgr, cfg):
+        win = compact_ai_window_ref.get("window")
+        if win is None:
+            if not cfg.get("compact_ai_window_enabled", False):
+                return
+            win = CompactAIWindow(character, mgr, cfg)
+            compact_ai_window_ref["window"] = win
+        else:
+            win.set_character(character)
+        event = {
+            "state": "done",
+            "mode": "replace",
+            "text": text,
+            "title": "",
+            "source": character,
+            "ttl_ms": 4000,
+        }
+        win.apply_ai_event(event)
+        if not win.isVisible():
+            win.show()
 
     app.aboutToQuit.connect(save_config)
     app.aboutToQuit.connect(stop_ai_status_server)

@@ -2021,7 +2021,7 @@ class ChatWindow(QWidget):
         self._group_spoken: list[str] = []
         self._group_plan_worker = None
         self._group_auto_rounds = 0
-        self._group_auto_max_rounds = 3
+        self._group_auto_max_rounds = max(0, int(self._cfg.get("group_auto_max_rounds", 3))) if self._cfg else 3
         self._group_last_response_text = ""
         self._vision_fallback_worker = None
         self._memory_workers: list[NonStreamWorker] = []
@@ -2064,7 +2064,7 @@ class ChatWindow(QWidget):
         self._group_idle_timer = QTimer(self)
         self._group_idle_timer.setSingleShot(True)
         self._group_idle_timer.timeout.connect(self._on_group_idle_timeout)
-        self._group_idle_interval = 30000
+        self._group_idle_interval = max(1000, int(self._cfg.get("group_idle_interval_seconds", 30)) * 1000) if self._cfg else 30000
 
         self._user_name = self._cfg.get("user_name", "").strip() if self._cfg else ""
         self._user_avatar_color = self._cfg.get("user_avatar_color", _TELEGRAM_ACCENT) if self._cfg else _TELEGRAM_ACCENT

@@ -210,6 +210,8 @@ DATA_CONFIG_KEYS = {
         "chat_avatar_paths",
         "group_chat_sidebar_ratio",
         "group_chat_sidebar_collapsed",
+        "group_auto_max_rounds",
+        "group_idle_interval_seconds",
         "chat_window_always_on_top",
         "llm_enable_thinking",
         "llm_show_reasoning",
