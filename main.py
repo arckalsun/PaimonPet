@@ -399,6 +399,9 @@ def main():
         adapter.start()
         douyin_ref["adapter"] = adapter
 
+        server = chat_integration_ref["server"]
+        server._on_douyin_event = adapter.on_event
+
     def stop_napcat_adapter():
         with napcat_ref["lock"]:
             client = napcat_ref.get("client")
@@ -742,7 +745,7 @@ def main():
             ("chat_integration_include_context", "chat_integration_include_context", True),
             ("chat_integration_port", "chat_integration_port", 38473),
             ("chat_integration_token", "chat_integration_token", ""),
-            ("douyin_enabled", "douyin_enabled", False),
+            ("douyin_enabled", "douyin_enabled", True),
             ("douyin_min_interval", "douyin_min_interval", 3.0),
             ("napcat_enabled", "napcat_enabled", False),
             ("napcat_ws_url", "napcat_ws_url", "ws://127.0.0.1:3001"),

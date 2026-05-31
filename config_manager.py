@@ -209,6 +209,7 @@ DEFAULTS = {
     "chat_integration_include_context": True,
     "chat_integration_port": 38473,
     "chat_integration_token": "",
+    "douyin_enabled": False,
     "napcat_enabled": False,
     "napcat_ws_url": "ws://127.0.0.1:3001",
     "napcat_access_token": "",

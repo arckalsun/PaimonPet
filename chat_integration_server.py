@@ -29,7 +29,7 @@ class ChatIntegrationHttpServer:
 
     def start(self):
         handler = self._handler_class()
-        self._server = ThreadingHTTPServer(("127.0.0.1", self._port), handler)
+        self._server = ThreadingHTTPServer(("0.0.0.0", self._port), handler)
         self._thread = threading.Thread(
             target=self._server.serve_forever,
             name=f"BandoriChatIntegrationHttp:{self._port}",

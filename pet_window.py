@@ -16,6 +16,7 @@ from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QStackedLayout, QSystemTrayIcon
 
+from click_chat import play_click_chat
 from click_sound import play_click_sound
 from app_theme import apply_app_theme, _THEME_ON, _THEME_OFF, _THEME_FOLLOW_SYSTEM
 from i18n_manager import tr as _tr, set_language
@@ -1445,6 +1446,7 @@ class PetWindow(QWidget):
             self._send_radial_menu_command("CLOSE")
             return
         play_click_sound(self._current_char)
+        play_click_chat(self._current_char)
         if self._pixel_mode or x is None or y is None:
             return
         self._trigger_click_motion(float(x), float(y), area_name)

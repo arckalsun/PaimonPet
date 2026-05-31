@@ -15,6 +15,7 @@ from pathlib import Path
 import glfw
 import OpenGL.GL as gl
 
+from click_chat import play_click_chat
 from click_sound import play_click_sound
 from process_utils import app_base_dir, configure_debug_logging, process_program_and_args, set_windows_app_user_model_id
 from shared_event_ipc import SharedEventReader
@@ -748,6 +749,7 @@ class LightweightPet:
             self.radial.send("CLOSE")
             return
         play_click_sound(self.character)
+        play_click_chat(self.character)
         self.renderer.start_random_motion()
 
     def _show_radial_menu(self, gx: int, gy: int):
