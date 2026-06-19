@@ -382,7 +382,7 @@ def _call_tts(text: str, character: str, config: dict) -> bytes | None:
 # ---------------------------------------------------------------------------
 
 
-def _play_wav_bytes(wav_bytes: bytes) -> bool:
+def _play_wav_bytes(wav_bytes: bytes, callback=None) -> bool:
     """Play WAV audio bytes via sounddevice (blocking, returns when done)."""
     try:
         data, sample_rate = _soundfile().read(io.BytesIO(wav_bytes), dtype="float32")
@@ -390,6 +390,8 @@ def _play_wav_bytes(wav_bytes: bytes) -> bool:
             return False
         sd = _sounddevice()
         sd.play(data, sample_rate)
+        if callable(callback):
+            callback()
         duration = data.shape[0] / float(sample_rate) if sample_rate else 0.5
         sd.wait()
         return True
@@ -398,7 +400,7 @@ def _play_wav_bytes(wav_bytes: bytes) -> bool:
         return False
 
 
-def play_click_chat_audio(text: str, character: str, config: dict) -> bool:
+def play_click_chat_audio(text: str, character: str, config: dict, callback=None) -> bool:
     """Play TTS audio for the given text. Call this after getting LLM response.
 
     Returns True if audio was played, False otherwise.
@@ -407,7 +409,7 @@ def play_click_chat_audio(text: str, character: str, config: dict) -> bool:
         audio = _call_tts(text, character, config)
         if not audio:
             return False
-        return _play_wav_bytes(audio)
+        return _play_wav_bytes(audio, callback)
     except Exception:
         return False
 

@@ -218,6 +218,7 @@ def play_click_sound(character: str, blocking: bool = False):
 
     def _play():
         audio_path = _character_audio_path(character)
+        print(f'play_click_sound： {character}, audio_path={audio_path}')
         if audio_path:
             result = _read_audio_data(audio_path)
             if result is not None:

@@ -500,6 +500,18 @@ class LightweightPet:
         self.shared_events = SharedEventReader()
         self._shared_writer = SharedEventWriter()
         self._last_chat_speech_time = 0.0
+        self._last_idle_motion_time = 0.0
+        self._idle_motion_interval = 15.0
+        # Mouse approach behavior tracking
+        self.MOUSE_APPROACH_RADIUS = 180
+        self.MOUSE_APPROACH_EXIT_RADIUS = 270
+        self.MOUSE_APPROACH_DWELL_SECONDS = 4.0
+        self.MOUSE_APPROACH_MIN_IDLE_SECONDS = 12.0
+        self.MOUSE_APPROACH_COOLDOWN_SECONDS = 150.0
+        self._cursor_was_near_live2d = False
+        self._cursor_near_live2d_since = 0.0
+        self._last_mouse_approach_action_at = 0.0
+        self._debug_mouse_approach = "--debug-mouse-approach" in sys.argv
 
     def run(self) -> int:
         if not self.model_path:
@@ -518,16 +530,24 @@ class LightweightPet:
                 glfw.show_window(self.window)
             frame_interval = 1.0 / self.fps
             next_frame = time.monotonic()
+            next_idle_check = time.monotonic()
             while not glfw.window_should_close(self.window):
                 glfw.poll_events()
                 self._poll_shared_events()
                 self._poll_head_tracking()
+                self._poll_mouse_approach()
                 self._update_mouse_passthrough()
                 now = time.monotonic()
                 if now >= next_frame:
                     self.renderer.draw()
                     glfw.swap_buffers(self.window)
                     next_frame = now + frame_interval
+                    # Idle random motion every ~15 seconds
+                    if now - next_idle_check >= 3.0:
+                        next_idle_check = now
+                        if now - self._last_idle_motion_time >= self._idle_motion_interval:
+                            self._last_idle_motion_time = now
+                            self.renderer.start_random_motion()
                 else:
                     time.sleep(min(0.004, next_frame - now))
         finally:
@@ -753,6 +773,50 @@ class LightweightPet:
             local_y = self.height * 0.5 + dy * factor
         self.renderer.drag(local_x, local_y)
 
+    def _poll_mouse_approach(self):
+        if self.dragging:
+            return
+        now = time.monotonic()
+        gx, gy = self._global_cursor_pos()
+        wx, wy = glfw.get_window_pos(self.window)
+        cursor_x, cursor_y = gx, gy
+        approach_radius = self.MOUSE_APPROACH_RADIUS
+        exit_radius = self.MOUSE_APPROACH_EXIT_RADIUS
+        rect_l = wx - exit_radius
+        rect_r = wx + self.width + exit_radius
+        rect_t = wy - exit_radius
+        rect_b = wy + self.height + exit_radius
+        if not (rect_l <= cursor_x < rect_r and rect_t <= cursor_y < rect_b):
+            self._cursor_was_near_live2d = False
+            self._cursor_near_live2d_since = 0.0
+            return
+        center_x, center_y = wx + self.width * 0.5, wy + self.height * 0.5
+        dx = cursor_x - center_x
+        dy = cursor_y - center_y
+        dist_sq = dx * dx + dy * dy
+        if dist_sq > exit_radius * exit_radius:
+            self._cursor_was_near_live2d = False
+            self._cursor_near_live2d_since = 0.0
+            return
+        near = dist_sq <= approach_radius * approach_radius
+        if not near:
+            self._cursor_near_live2d_since = 0.0
+            return
+        if not self._cursor_was_near_live2d:
+            self._cursor_was_near_live2d = True
+            self._cursor_near_live2d_since = now
+            return
+        if now - self._cursor_near_live2d_since < self.MOUSE_APPROACH_DWELL_SECONDS:
+            return
+        if now - self.last_save < self.MOUSE_APPROACH_MIN_IDLE_SECONDS:
+            return
+        if now - self._last_mouse_approach_action_at < self.MOUSE_APPROACH_COOLDOWN_SECONDS:
+            return
+        self._last_mouse_approach_action_at = now
+        if self._debug_mouse_approach:
+            print(f"[debug-mouse-approach] Triggered! cursor=({cursor_x},{cursor_y}), window=({wx},{wy}), center=({center_x},{center_y}), dist_sq={dist_sq}")
+        self.renderer.start_action("surprised", self.character)
+
     def _update_mouse_passthrough(self):
         if self.dragging:
             return
@@ -802,7 +866,7 @@ class LightweightPet:
                 print(f"[pet_process] SharedEvent written: CLICK_CHAT_TEXT\\t{self.character}\\t{safe_text}")
                 # Also play the TTS audio
                 from click_chat import play_click_chat_audio
-                play_click_chat_audio(text, self.character, config)
+                play_click_chat_audio(text, self.character, config, callback=lambda _: self.renderer.start_random_motion())
             except Exception as e:
                 import traceback
                 print(f"[pet_process] _trigger_click_chat_with_bubble error: {e}")
@@ -838,7 +902,7 @@ class LightweightPet:
                 self._shared_writer.write_line(f"CLICK_CHAT_TEXT\t{self.character}\t{safe_text}")
                 # Signal main thread to start random motion — fires before TTS starts
                 self._shared_writer.write_line(f"RANDOM_MOTION\t{self.character}")
-                play_click_chat_audio(text, self.character, config)
+                play_click_chat_audio(text, self.character, config, callback=lambda _: self.renderer.start_random_motion())
             except Exception as e:
                 import traceback
                 print(f"[pet_process] _trigger_chat_event_speech error: {e}")
@@ -1107,6 +1171,7 @@ def _debug_chat_event_main():
             glfw.poll_events()
             pet._poll_shared_events()
             pet._poll_head_tracking()
+            pet._poll_mouse_approach()
             pet._update_mouse_passthrough()
 
             now = time.monotonic()
@@ -1147,6 +1212,12 @@ if __name__ == "__main__":
         _debug_main()
     elif "--debug-chat-event" in sys.argv:
         _debug_chat_event_main()
+    elif "--debug-mouse-approach" in sys.argv:
+        from process_utils import parse_model_arg
+        args = parse_model_arg(sys.argv)
+        print(f"[debug-mouse-approach] Starting pet with mouse approach debug...")
+        print(f"[debug-mouse-approach] Use mouse to approach the pet window.")
+        sys.exit(main())
     else:
         sys.exit(main())
 

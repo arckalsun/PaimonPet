@@ -543,6 +543,7 @@ class TTSPlayer(QObject):
         self._level = 0.0
         self._mouth_open_base = 0.0
         self._mouth_form_base = 0.0
+        self._volume = 0.2
         self._playback_active = False
         self._pending_visemes: deque[str] = deque()
         self._pending_language = ""
@@ -673,12 +674,13 @@ class TTSPlayer(QObject):
             except Exception:
                 pass
             self._update_mouth_pose_for_range(self._current_pos, take)
+            scaled = chunk * self._volume
             if chunk.shape[1] == self._channels:
-                outdata[filled:filled + take] = chunk
+                outdata[filled:filled + take] = scaled
             elif self._channels == 1:
-                outdata[filled:filled + take, 0] = chunk[:, 0]
+                outdata[filled:filled + take, 0] = scaled[:, 0]
             else:
-                outdata[filled:filled + take, :chunk.shape[1]] = chunk
+                outdata[filled:filled + take, :chunk.shape[1]] = scaled
             self._current_pos += take
             filled += take
 
