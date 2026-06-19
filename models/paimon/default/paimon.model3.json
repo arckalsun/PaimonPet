@@ -1,0 +1,68 @@
+{
+  "Version": 3,
+  "FileReferences": {
+    "Moc": "paimon.moc3",
+    "Textures": [
+      "paimon.4096/texture_00.png"
+    ],
+    "Physics": "paimon.physics3.json",
+    "DisplayInfo": "paimon.cdi3.json",
+    "Motions": {
+      "Idle": [
+        { "File": "motions/好无聊.motion3.json" },
+        { "File": "motions/嗯.motion3.json" },
+        { "File": "motions/欸.motion3.json" }
+      ],
+      "TapBody": [
+        { "File": "motions/吃到好吃的.motion3.json" },
+        { "File": "motions/派蒙一直支持着你哦.motion3.json" },
+        { "File": "motions/知道你要说什么.motion3.json" },
+        { "File": "motions/最近好累啊.motion3.json" },
+        { "File": "motions/这么说来你就是我的妹妹了.motion3.json" },
+        { "File": "motions/咕嘟咕嘟.motion3.json" }
+      ],
+      "TapHead": [
+        { "File": "motions/嘿嘿嘿，羡慕吗.motion3.json" },
+        { "File": "motions/欸.motion3.json" },
+        { "File": "motions/这个 我也不太清楚.motion3.json" },
+        { "File": "motions/派蒙不是宠物.motion3.json" },
+        { "File": "motions/陪你旅行到现在.motion3.json" },
+        { "File": "motions/嗯.motion3.json" },
+        { "File": "motions/身体不太舒服.motion3.json" }
+      ],
+      "TapSpecial": [
+        { "File": "motions/啊我明白了.motion3.json" },
+        { "File": "motions/好无聊.motion3.json" }
+      ],
+      "TapHands": [
+        { "File": "motions/难道你在外面还有其他的应急食品吗.motion3.json" },
+        { "File": "motions/duishiwuyaoyoujingweizhixin.motion3.motion3.json" }
+      ],
+      "Shake": [
+        { "File": "motions/嗯.motion3.json" },
+        { "File": "motions/身体不太舒服.motion3.json" }
+      ],
+      "Start": [
+        { "File": "motions/陪你旅行到现在.motion3.json" }
+      ]
+    }
+  },
+  "Groups": [
+    {
+      "Target": "Parameter",
+      "Name": "EyeBlink",
+      "Ids": ["ParamEyeLOpen", "ParamEyeROpen"]
+    },
+    {
+      "Target": "Parameter",
+      "Name": "LipSync",
+      "Ids": ["ParamMouthOpenY"]
+    }
+  ],
+  "HitAreas": [
+    { "Name": "body", "Id": "body" },
+    { "Name": "head", "Id": "head_obj" },
+    { "Name": "hands", "Id": "right_hand" },
+    { "Name": "sl", "Id": "pifeng" }
+  ]
+}

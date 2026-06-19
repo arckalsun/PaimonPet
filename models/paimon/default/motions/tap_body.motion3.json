@@ -1,0 +1,9 @@
+﻿{
+  "Version": 3,
+  "Meta": {
+    "Duration": 1.0,
+    "FadeInTime": 0.3,
+    "FadeOutTime": 0.3
+  },
+  "Curves": []
+}

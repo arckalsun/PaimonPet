@@ -1,7 +1,6 @@
 AGENTS.md
 __pycache__/
 .runtime/
-models/
 BUILD/
 build/
 BandoriPet.egg-info/
@@ -17,3 +16,5 @@ config.json.*.tmp
 *.zip
 *.7z
 *.rar
+/logs/*.log
+
